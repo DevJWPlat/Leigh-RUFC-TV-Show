@@ -141,7 +141,7 @@ input {
   padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid black;
-  background: transparent;
+  background: #efefef;
   color: var(--text);
   outline: none;
   font-family: "Outfit", sans-serif;

@@ -161,7 +161,7 @@ async function saveRecord() {
       <!-- Optional dates -->
       <div class="field two">
         <div>
-          <label>Starts at <small class="muted">(blank = now)</small></label>
+          <label>Starts at</label>
           <input v-model="starts_at" type="datetime-local" />
         </div>
         <div>
@@ -193,7 +193,7 @@ async function saveRecord() {
 .field.two { grid-template-columns: 1fr; gap: 14px; }
 label { font-weight: 600; }
 input[type="text"], input[type="number"], input[type="datetime-local"], input:not([type]) {
-  width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid #000;
+  width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid #000; background: #efefef; color: #000;
 }
 .preview { margin-top: 6px; }
 .preview img, .preview video { max-width: 380px; max-height: 220px; border-radius: 12px; border:1px solid #000; }
@@ -202,7 +202,8 @@ input[type="text"], input[type="number"], input[type="datetime-local"], input:no
 .switches { display:flex; gap: 16px; align-items:center; }
 .actions { display:flex; gap: 10px; margin-top: 4px; }
 .btn { padding: 10px 14px; border-radius: 10px; border: 1px solid #e5e7eb; background:#fff; cursor:pointer; }
-.btn.primary { background:#efcc23; border-color:#000; font-weight:700; color:#000; font-family: "Outfit", sans-serif; }
+.btn.primary { background:#efcc23; border-color:#000; font-weight:700; color:#000; font-family: "Outfit", sans-serif; transition: all 0.3s ease; }
+.btn.primary:hover { background: #d6b11c; }
 .ok { color:#0f766e; }
 .err { color:#e11d48; }
 @media (max-width: 680px) {
@@ -212,6 +213,9 @@ input[type="text"], input[type="number"], input[type="datetime-local"], input:no
 h2, label, input, p {
   color: #000;
   font-family: "Outfit", sans-serif;
+}
+
+input {
 }
 
 small {

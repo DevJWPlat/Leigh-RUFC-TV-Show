@@ -11,12 +11,86 @@ const saving = ref(false)
 const errorMsg = ref('')
 const infoMsg = ref('')
 
+/* ---------- Modal edit state ---------- */
 const modalOpen = ref(false)
 const editingRow = ref(null)
 const draft = ref({})
 const savingEdit = ref(false)
 const firstInputRef = ref(null)
 
+/* ---------- DnD state ---------- */
+const draggingIndex = ref(null)
+
+/* ---------- Fetch & helpers ---------- */
+const fetchSlides = async () => {
+  loading.value = true
+  errorMsg.value = ''
+  const { data, error } = await supabase
+    .from('slideshow')
+    .select('id,file_title,order_index,duration_sec,starts_at,ends_at,is_published,created_at')
+    .order('order_index', { ascending: true, nullsFirst: true })
+    .order('created_at', { ascending: true })
+
+  if (error) {
+    errorMsg.value = error.message
+    rows.value = []
+  } else {
+    rows.value = data || []
+    // normalize order if all (or some) are 0/null/duplicates
+    await maybeNormalizeOrder(rows.value)
+  }
+
+  loading.value = false
+}
+
+onMounted(fetchSlides)
+
+const fmtDate = (iso) => {
+  if (!iso) return 'N/A'
+  const d = new Date(iso)
+  return d.toLocaleString()
+}
+
+/* ---------- Normalize order (one-time fixer) ---------- */
+async function maybeNormalizeOrder(list) {
+  if (!list || list.length === 0) return
+
+  // detect if there are duplicates, nulls, or all zeros
+  const idxs = list.map(r => (r.order_index ?? 0))
+  const hasNull = list.some(r => r.order_index == null)
+  const unique = new Set(idxs)
+  const allZero = idxs.every(v => v === 0) && list.length > 1
+  const hasDupes = unique.size !== idxs.length
+
+  if (!hasNull && !allZero && !hasDupes) return
+
+  // Recompute by created_at ascending: 0..n-1
+  const sorted = [...list].sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+  const updates = sorted.map((r, i) => ({ id: r.id, order_index: i }))
+
+  try {
+    saving.value = true
+    await Promise.all(
+      updates.map(u =>
+        supabase.from('slideshow').update({ order_index: u.order_index }).eq('id', u.id)
+      )
+    )
+    infoMsg.value = 'Order normalised.'
+    // refetch to reflect new order
+    const { data, error } = await supabase
+      .from('slideshow')
+      .select('id,file_title,order_index,duration_sec,starts_at,ends_at,is_published,created_at')
+      .order('order_index', { ascending: true, nullsFirst: true })
+      .order('created_at', { ascending: true })
+    if (!error) rows.value = data || rows.value
+  } catch (e) {
+    errorMsg.value = e.message || String(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+/* ---------- Modal: open/close/save ---------- */
 function openEdit(row) {
   editingRow.value = row
   draft.value = {
@@ -72,85 +146,7 @@ async function saveEditModal() {
   }
 }
 
-const fetchSlides = async () => {
-  loading.value = true
-  errorMsg.value = ''
-  const { data, error } = await supabase
-    .from('slideshow')
-    .select('id,file_title,order_index,duration_sec,starts_at,ends_at,is_published,created_at')
-    .order('order_index', { ascending: true, nullsFirst: true })
-    .order('created_at', { ascending: true })
-  if (error) errorMsg.value = error.message
-  rows.value = data || []
-  loading.value = false
-}
-
-onMounted(fetchSlides)
-
-const fmtDate = (iso) => {
-  if (!iso) return 'N/A'
-  const d = new Date(iso)
-  return d.toLocaleString()
-}
-
-const startEdit = (row) => {
-  editingId.value = row.id
-  draft.value = {
-    file_title: row.file_title,
-    order_index: row.order_index ?? 0,
-    duration_sec: row.duration_sec ?? 10,
-    starts_at: draft.value.starts_at ? new Date(draft.value.starts_at).toISOString() : null,
-    ends_at:   draft.value.ends_at   ? new Date(draft.value.ends_at).toISOString()   : null,
-    never_delete: !draft.value.ends_at,
-    is_published: !draft.value.starts_at || new Date(draft.value.starts_at) <= new Date(),
-
-  }
-}
-
-const cancelEdit = () => {
-  editingId.value = null
-  draft.value = {}
-}
-
-const saveEdit = async (id) => {
-  errorMsg.value = ''
-  infoMsg.value = ''
-
-  // --- validate first (no saving flag yet) ---
-  const start = draft.value.starts_at ? new Date(draft.value.starts_at) : null
-  const end   = draft.value.ends_at   ? new Date(draft.value.ends_at)   : null
-  if (start && end && end < start) {
-    errorMsg.value = '"Date to be removed" must be after "Starts at".'
-    return
-  }
-
-  saving.value = true
-  try {
-    const payload = {
-      file_title: draft.value.file_title?.trim() || '(untitled)',
-      order_index: Number(draft.value.order_index) || 0,
-      duration_sec: Number(draft.value.duration_sec) || 10,
-      starts_at: start ? start.toISOString() : null,
-      ends_at: end ? end.toISOString() : null,
-      // auto flags
-      never_delete: !end,
-      is_published: !start || start <= new Date(),
-    }
-
-    const { error } = await supabase.from('slideshow').update(payload).eq('id', id)
-    if (error) throw error
-
-    infoMsg.value = 'Slide updated.'
-    await fetchSlides()
-    cancelEdit()
-  } catch (e) {
-    errorMsg.value = e.message || String(e)
-  } finally {
-    saving.value = false
-  }
-}
-
-
+/* ---------- Publish / Delete ---------- */
 const togglePublish = async (row) => {
   saving.value = true
   errorMsg.value = ''
@@ -183,8 +179,8 @@ const delRow = async (row) => {
   }
 }
 
-/* ------------ Drag & Drop reorder ------------- */
-const onDragStart = (idx) => draggingIndex.value = idx
+/* ---------- Drag & Drop reorder ---------- */
+const onDragStart = (idx) => (draggingIndex.value = idx)
 const onDragOver = (e) => e.preventDefault()
 const onDrop = async (idx) => {
   const from = draggingIndex.value
@@ -211,33 +207,43 @@ const onDrop = async (idx) => {
     infoMsg.value = 'Order updated.'
     await fetchSlides()
   } catch (e) {
-    console.error(e)
     errorMsg.value = e.message || String(e)
   } finally {
     saving.value = false
   }
 }
 
-
-const sortedRows = computed(() => rows.value) // already sorted by query, DnD maintains it
+const sortedRows = computed(() => rows.value) // Already sorted by query; DnD maintains it
 </script>
 
 <template>
   <section class="panel">
     <h2>Slides</h2>
 
-    <p v-if="loading">Loading…</p>
+    <!-- <p v-if="loading">Loading…</p>
     <p v-if="errorMsg" class="err">❌ {{ errorMsg }}</p>
-    <p v-if="infoMsg" class="ok">✅ {{ infoMsg }}</p>
+    <p v-if="infoMsg" class="ok">✅ {{ infoMsg }}</p> -->
 
     <div v-if="!loading" class="table">
       <div class="thead">
-        <div class="col-title">Title</div>
-        <div class="col-title col-order">Order</div>
-        <div class="col-title col-dur">Duration</div>
-        <div class="col-title col-date">Date added</div>
-        <div class="col-title col-date">Date to be removed</div>
-        <div class="col-title col-pub">Published</div>
+        <div class="col-title">
+          Title <span class="tip-bubble tip-title">?</span>
+        </div>
+        <div class="col-title col-order">
+          Order <span class="tip-bubble tip-order">?</span>
+        </div>
+        <div class="col-title col-dur">
+          Duration <span class="tip-bubble tip-duration">?</span>
+        </div>
+        <div class="col-title col-date">
+          Date added / Starts <span class="tip-bubble tip-date-added">?</span>
+        </div>
+        <div class="col-title col-date">
+          Date to be removed <span class="tip-bubble tip-date-to-be-removed">?</span>
+        </div>
+        <div class="col-title col-pub">
+          Published <span class="tip-bubble tip-published">?</span>
+        </div>
         <div class="col-title col-actions">Actions</div>
       </div>
 
@@ -250,92 +256,26 @@ const sortedRows = computed(() => rows.value) // already sorted by query, DnD ma
         @dragover="onDragOver"
         @drop="onDrop(i)"
       >
-        <!-- Title -->
-        <div class="col-text">
-          <template v-if="editingId === r.id">
-            <input v-model="draft.file_title" 
-              @keydown.enter.prevent="saveEdit(r.id)"
-              @keydown.esc.prevent="cancelEdit"
-            />
-
-          </template>
-          <template v-else>{{ r.file_title }}</template>
-        </div>
-
-        <!-- Order -->
-        <div class="col-text col-order">
-          <template v-if="editingId === r.id">
-            <input v-model.number="draft.order_index" type="number" style="width:80px" 
-                  @keydown.enter.prevent="saveEdit(r.id)"
-                  @keydown.esc.prevent="cancelEdit"
-            />
-          </template>
-          <template v-else>{{ r.order_index ?? 0 }}</template>
-        </div>
-
-        <!-- Duration -->
-        <div class="col-text col-dur">
-          <template v-if="editingId === r.id">
-            <input v-model.number="draft.duration_sec" type="number" style="width:80px" 
-              @keydown.enter.prevent="saveEdit(r.id)"
-              @keydown.esc.prevent="cancelEdit"
-            />
-          </template>
-          <template v-else>{{ r.duration_sec }}s</template>
-        </div>
-
-        <!-- Date added -->
-        <div class="col-text col-date">
-          <div class="col-date">
-              <template v-if="editingId === r.id">
-                <input
-                  v-model="draft.starts_at"
-                  type="datetime-local"
-                  @keydown.enter.prevent="saveEdit(r.id)"
-                  @keydown.esc.prevent="cancelEdit"
-                />
-            </template>
-            <template v-else>{{ fmtDate(r.starts_at) }}</template>
-          </div>
-        </div>
-
-        <!-- Date to be removed -->
-        <div class="col-text col-date">
-          <template v-if="editingId === r.id">
-            <input
-              v-model="draft.ends_at"
-              type="datetime-local"
-              @keydown.enter.prevent="saveEdit(r.id)"
-              @keydown.esc.prevent="cancelEdit"
-            />
-          </template>
-          <template v-else>{{ fmtDate(r.ends_at) }}</template>
-        </div>
-
-        <!-- Published -->
+        <div class="col-text">{{ r.file_title }}</div>
+        <div class="col-text col-order">{{ r.order_index ?? 0 }}</div>
+        <div class="col-text col-dur">{{ r.duration_sec }}s</div>
+        <div class="col-text col-date">{{ fmtDate(r.starts_at) }}</div>
+        <div class="col-text col-date">{{ fmtDate(r.ends_at) }}</div>
         <div class="col-text col-pub">
           <span :class="r.is_published ? 'pill yes' : 'pill no'">
             {{ r.is_published ? 'Yes' : 'No' }}
           </span>
         </div>
-
-        <!-- Actions -->
         <div class="col-actions">
-          <template v-if="editingId === r.id">
-            <button class="btn sm primary" :disabled="saving" @click="saveEdit(r.id)">Save</button>
-            <button class="btn sm" :disabled="saving" @click="cancelEdit">Cancel</button>
-          </template>
-          <template v-else>
-            <button class="btn sm" @click="openEdit(r)">Edit</button>
-            <button class="btn sm" @click="togglePublish(r)">{{ r.is_published ? 'Unpublish' : 'Publish' }}</button>
-            <button class="btn sm danger" @click="delRow(r)">Delete</button>
-            <span class="drag-hint" title="Drag row to reorder">⋮⋮</span>
-          </template>
+          <button class="btn sm" @click="openEdit(r)">Edit</button>
+          <button class="btn sm" @click="togglePublish(r)">{{ r.is_published ? 'Unpublish' : 'Publish' }}</button>
+          <button class="btn sm danger" @click="delRow(r)">Delete</button>
+          <span class="drag-hint" title="Drag row to reorder">⋮⋮</span>
         </div>
       </div>
     </div>
-    
   </section>
+
   <!-- Edit Modal -->
   <div v-if="modalOpen" class="modal-overlay" @click.self="closeEdit" @keydown.esc="closeEdit" tabindex="-1">
     <div class="modal" role="dialog" aria-modal="true" aria-label="Edit slide">
@@ -343,33 +283,43 @@ const sortedRows = computed(() => rows.value) // already sorted by query, DnD ma
 
       <div class="form">
         <label>Title
-          <input ref="firstInputRef"
-                v-model="draft.file_title"
-                @keydown.enter.prevent="saveEditModal" />
+          <input
+            ref="firstInputRef"
+            v-model="draft.file_title"
+            @keydown.enter.prevent="saveEditModal"
+          />
         </label>
 
         <label>Order
-          <input type="number"
-                v-model.number="draft.order_index"
-                @keydown.enter.prevent="saveEditModal" />
+          <input
+            type="number"
+            v-model.number="draft.order_index"
+            @keydown.enter.prevent="saveEditModal"
+          />
         </label>
 
         <label>Duration (sec)
-          <input type="number"
-                v-model.number="draft.duration_sec"
-                @keydown.enter.prevent="saveEditModal" />
+          <input
+            type="number"
+            v-model.number="draft.duration_sec"
+            @keydown.enter.prevent="saveEditModal"
+          />
         </label>
 
         <label>Starts at
-          <input type="datetime-local"
-                v-model="draft.starts_at"
-                @keydown.enter.prevent="saveEditModal" />
+          <input
+            type="datetime-local"
+            v-model="draft.starts_at"
+            @keydown.enter.prevent="saveEditModal"
+          />
         </label>
 
         <label>Date to be removed
-          <input type="datetime-local"
-                v-model="draft.ends_at"
-                @keydown.enter.prevent="saveEditModal" />
+          <input
+            type="datetime-local"
+            v-model="draft.ends_at"
+            @keydown.enter.prevent="saveEditModal"
+          />
         </label>
       </div>
 
@@ -381,108 +331,89 @@ const sortedRows = computed(() => rows.value) // already sorted by query, DnD ma
       </div>
     </div>
   </div>
-  
 </template>
 
 <style scoped>
-.panel { background: #737373; padding:18px; border-radius:16px; }
-h2 { margin:0 0 12px 0; }
+.panel { background:#fff; padding:18px; border-radius:16px; }
+h2 { margin:0 0 12px 0; color:#000; font-family:"Outfit", sans-serif; }
 .table { width:100%; }
-.thead, .row { display:grid; grid-template-columns: 1fr 100px 120px 220px 220px 110px 220px; gap:12px; align-items:center; }
-.thead { padding:10px 10px; font-weight:700; color:#bfccff; border-bottom:1px solid #1f2937; }
-.row { 
-  padding: 10px;
-  border: 1px solid #000000;
-  background: #a2a2a2;
-  border-radius: 12px;
-  color: #000;
-  margin: 5px 0;
+.thead, .row {
+  display:grid;
+  grid-template-columns: 1fr 100px 120px 220px 220px 110px 220px;
+  gap:12px; align-items:center; margin-bottom:24px;
 }
-.row[draggable="true"] { cursor:grab; }
-.row:active { cursor:grabbing; }
-input { width:auto; 
-    padding: 8px 10px;
-    border-radius: 10px;
-    border: 1px solid #000000;
-    background: #efefef;
-    color: #000000 !important; 
-  }
-.pill { padding:4px 8px; border-radius:999px; font-size:12px; }
-.pill.yes { background:#064e3b; color:#bbf7d0; }
-.pill.no { background:#7f1d1d; color:#fecaca; }
-.btn { padding:8px 10px; border-radius:10px; border:1px solid #334155; background:#0b1222; color:#e5edff; cursor:pointer; font-family: "Outfit", sans-serif; }
-.btn:hover { border-color:#475569; }
-.btn.sm { padding:6px 8px; font-size:12px; }
-.btn.primary { background:#efcc23; color:#111; border-color:#efcc23; font-weight:700; width: 100%; }
-.btn.danger { border-color:#7f1d1d; color:#fecaca; }
-.drag-hint { 
-  opacity:.5; 
-  padding:0 6px; 
-  user-select:none; 
-  color: #000000;
-  font-size: 25px;
+.thead {
+  padding:10px 10px; font-weight:700; color:#0b0b0b;
+  border-bottom:1px solid #1f2937;
 }
-.err { color:#fecaca; margin:8px 0; }
-.ok { color:#bbf7d0; margin:8px 0; }
-h2, p, input, label{
-  color: #fff;
-  font-family: "Outfit", sans-serif;
+.row {
+  padding:10px; border:1px solid #000; background:#efefef;
+  border-radius:12px; color:#000; margin:5px 0;
 }
+.row:nth-child(odd){ background:#c7c7c7; color:#000; }
+.row[draggable="true"]{ cursor:grab; }
+.row:active{ cursor:grabbing; }
+.col-text { font-family:"Outfit", sans-serif; }
+.col-title { font-family:"Outfit", sans-serif; color:#000; }
+.col-actions { display:flex; gap:8px; align-items:center; }
+input {
+  width:auto; padding:8px 10px; border-radius:10px;
+  border:1px solid #000; background:#efefef; color:#000 !important;
+}
+.pill{ padding:4px 8px; border-radius:999px; font-size:12px; }
+.pill.yes{ background:#064e3b; color:#bbf7d0; }
+.pill.no{ background:#7f1d1d; color:#fecaca; }
 
-.col-title {
-  font-family: "Outfit", sans-serif;
-}
-.col-actions {
-  display: flex;
-  gap: 8px;
-  width: auto;
-  align-items: center;
-}
+.btn{ padding:8px 10px; border-radius:10px; border:1px solid #334155;
+  background:#0b1222; color:#e5edff; cursor:pointer; font-family:"Outfit", sans-serif; }
+.btn:hover{ border-color:#475569; }
+.btn.sm{ padding:6px 8px; font-size:12px; }
+.btn.primary{ background:#efcc23; color:#111; border-color:#efcc23; font-weight:700; }
+.btn.danger{ border-color:#7f1d1d; color:#fecaca; }
+.drag-hint{ opacity:.5; padding:0 6px; user-select:none; color:#000; font-size:25px; }
 
-.modal {
-  position: absolute;
-  width: 100%;
-  max-width: 650px;
-  background: #fff;
-  border-radius: 12px;
-  padding: 24px;
-  box-shadow: rgba(0, 0, 0, 0.35) 0px 5px 15px;
-  color: #000;
-  font-family: 'Outfit', 'sans-serif';
-  top: 100px;
-  left: 50%;
-  transform: translate(-50%);
+/* Modal */
+.modal-overlay{
+  position:fixed; inset:0; background:rgba(0,0,0,.45);
+  display:grid; place-items:center; z-index:50;
 }
+.modal{
+  width:min(720px, 92vw); background:#fff; border-radius:12px;
+  padding:24px; box-shadow:0 25px 70px rgba(0,0,0,.45);
+  color:#000; font-family:'Outfit', sans-serif;
+}
+.modal h3{ margin:0 0 12px 0; }
+.form{ display:flex; flex-direction:column; gap:10px; }
+.modal-actions{ display:flex; gap:10px; margin-top:20px; }
 
-.modal .form {
-  display: flex;
-  flex-direction: column;
-  align-items: self-start;
-  gap: 10px;
+/* Tooltips (hard-coded text) */
+.tip-bubble{
+  display:inline-grid; place-items:center; width:18px; height:18px;
+  border-radius:50%; font-size:12px; margin-left:6px;
+  border:1px solid #00000066; background:#0b1222; color:#e5edff; cursor:help;
+  position:relative;
 }
+.tip-bubble::after{
+  position:absolute; left:0; top:100%; margin-top:8px;
+  background:#0b1222; color:#e5edff; border:1px solid #1f2937;
+  padding:8px 10px; border-radius:10px; font-size:12px; white-space:nowrap;
+  opacity:0; transform:translateY(6px); pointer-events:none;
+  transition:opacity .15s ease, transform .15s ease; z-index:10;
+}
+.tip-bubble:hover::after,
+.tip-bubble:focus::after{ opacity:1; transform:translateY(0); }
 
-.modal-actions {
-  display: flex;
-  gap: 10px;
-  margin-top: 20px;
-  width: 100%;
-}
+.tip-title::after{ content:"Give the slide a short, clear name used in admin lists."; }
+.tip-order::after{ content:"Order in the slideshow. Drag rows to reorder."; }
+.tip-duration::after{ content:"Time each slide remains on screen."; }
+.tip-date-added::after{ content:"When the slide becomes active. Blank = now."; }
+.tip-date-to-be-removed::after{ content:"When the slide should stop showing. Blank = never delete."; }
+.tip-published::after{ content:"Auto-true unless Starts at is in the future."; }
 
-.modal .form label {
-  color: #000;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.col-text {
-  font-family: "Outfit", sans-serif;
-}
-@media (max-width: 1200px) {
+@media (max-width:1200px){
   .thead, .row { grid-template-columns: 1fr 70px 90px 180px 180px 90px 200px; }
 }
-@media (max-width: 900px) {
+@media (max-width:900px){
   .thead, .row { grid-template-columns: 1fr 60px 80px 160px 160px 80px 1fr; }
 }
 </style>
